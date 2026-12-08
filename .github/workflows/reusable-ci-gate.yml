@@ -1,0 +1,122 @@
+name: Reusable CI Gate (1 AM Policy)
+
+on:
+  workflow_call:
+    inputs:
+      preview_command:
+        description: "Lightweight preview/dashboard command to run on pull_request events"
+        required: false
+        type: string
+        default: ""
+      enable_preview:
+        description: "Set to true to run preview-dashboard on pull_request events"
+        required: false
+        type: boolean
+        default: false
+      ci_command:
+        description: "Full test/lint/build command to run during the 1:00 AM ET nightly gate or manual dispatch"
+        required: false
+        type: string
+        default: 'echo "Replace with repo test/lint/build commands"'
+      node_version:
+        description: "Optional Node.js version to install (e.g. '20' or '22'); skipped if empty"
+        required: false
+        type: string
+        default: ""
+      python_version:
+        description: "Optional Python version to install (e.g. '3.12'); skipped if empty"
+        required: false
+        type: string
+        default: ""
+      runner_os:
+        description: "Runner OS label for preview and nightly CI jobs (e.g. 'ubuntu-latest')"
+        required: false
+        type: string
+        default: 'ubuntu-latest'
+      fetch_depth:
+        description: "Git fetch-depth passed to actions/checkout (0 fetches all history for all branches/tags)"
+        required: false
+        type: number
+        default: 1
+      enable_gitleaks:
+        description: "Set to true to install gitleaks v8.21.2 and scan HEAD before running ci_command"
+        required: false
+        type: boolean
+        default: false
+
+jobs:
+  preview-dashboard:
+    if: github.event_name == 'pull_request' && inputs.enable_preview == true
+    runs-on: ${{ inputs.runner_os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: ${{ inputs.fetch_depth }}
+      - uses: actions/setup-node@v4
+        if: inputs.node_version != ''
+        with:
+          node-version: ${{ inputs.node_version }}
+      - uses: actions/setup-python@v5
+        if: inputs.python_version != ''
+        with:
+          python-version: ${{ inputs.python_version }}
+      - name: Deploy / update live dashboard preview
+        if: inputs.preview_command != ''
+        run: ${{ inputs.preview_command }}
+
+  check-time-window:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    outputs:
+      should_run: ${{ steps.guard.outputs.should_run }}
+    steps:
+      - id: guard
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+          elif [ "$(TZ='America/New_York' date +%H)" = "01" ]; then
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  nightly-ci-and-debug:
+    needs: check-time-window
+    if: needs.check-time-window.outputs.should_run == 'true'
+    runs-on: ${{ inputs.runner_os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: ${{ inputs.fetch_depth }}
+      - uses: actions/setup-node@v4
+        if: inputs.node_version != ''
+        with:
+          node-version: ${{ inputs.node_version }}
+      - uses: actions/setup-python@v5
+        if: inputs.python_version != ''
+        with:
+          python-version: ${{ inputs.python_version }}
+      - name: Install and run Gitleaks
+        if: inputs.enable_gitleaks == true
+        shell: bash
+        run: |
+          OS=$(uname -s | tr '[:upper:]' '[:lower:]')
+          ARCH=$(uname -m)
+          case "$ARCH" in
+            x86_64|amd64) ARCH="x64" ;;
+            aarch64|arm64) ARCH="arm64" ;;
+            *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;;
+          esac
+          TMP_DIR="$(mktemp -d)"
+          curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v8.21.2/gitleaks_8.21.2_${OS}_${ARCH}.tar.gz" -o "${TMP_DIR}/gitleaks.tar.gz"
+          tar -xzf "${TMP_DIR}/gitleaks.tar.gz" -C "${TMP_DIR}" gitleaks
+          chmod +x "${TMP_DIR}/gitleaks"
+          export PATH="${TMP_DIR}:${PATH}"
+          if [ -f .gitleaks.toml ]; then
+            gitleaks git --log-opts="-n 1 HEAD" --config .gitleaks.toml --verbose
+          else
+            gitleaks git --log-opts="-n 1 HEAD" --verbose
+          fi
+          rm -rf "${TMP_DIR}"
+      - name: Run full CI suite
+        run: ${{ inputs.ci_command }}

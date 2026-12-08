@@ -1,0 +1,49 @@
+# Thin caller workflow for `.github/workflows/ci-gate.yml`
+#
+# Calls `Perseus39/ci-standards/.github/workflows/reusable-ci-gate.yml@main`.
+# `Perseus39/ci-standards` is public so private repositories can call it directly.
+# If a repository needs custom job matrices or cannot call external workflows,
+# copy `templates/ci-gate-standalone.yml` into `.github/workflows/ci-gate.yml`.
+
+name: Standard CI Gate (1 AM Policy)
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+  schedule:
+    - cron: '0 5 * * *' # 1:00 AM EDT
+    - cron: '0 6 * * *' # 1:00 AM EST
+  workflow_dispatch: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  ci-gate:
+    uses: Perseus39/ci-standards/.github/workflows/reusable-ci-gate.yml@main
+    with:
+      # --- Preview (pull_request) ---
+      enable_preview: false
+      preview_command: '' # e.g. 'npm ci && npm run build:preview'
+
+      # --- Nightly CI (1:00 AM ET or workflow_dispatch) ---
+      ci_command: 'echo "Replace with repo test/lint/build commands"'
+
+      # --- Runtime & Runner Options ---
+      node_version: '20'    # Leave empty '' to skip Node.js setup
+      # python_version: '3.12'
+      runner_os: 'ubuntu-latest'
+      fetch_depth: 1        # Set to 0 for full git history
+      enable_gitleaks: false # Set to true to run gitleaks v8.21.2 before ci_command
+
+      # --- Example for `wire-intelligence-*` Python + Gitleaks repos ---
+      # enable_preview: false
+      # node_version: ''
+      # python_version: '3.12'
+      # fetch_depth: 0
+      # enable_gitleaks: true
+      # ci_command: |
+      #   pip install -r requirements.txt
+      #   pytest -q
+    # secrets: inherit

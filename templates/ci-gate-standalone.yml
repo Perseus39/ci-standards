@@ -1,0 +1,77 @@
+# Self-contained `.github/workflows/ci-gate.yml` for private repositories
+# when cross-repo reusable workflow calls are unavailable or undesired.
+
+name: Standard CI Gate (1 AM Policy)
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+  schedule:
+    - cron: '0 5 * * *' # 1:00 AM EDT
+    - cron: '0 6 * * *' # 1:00 AM EST
+  workflow_dispatch: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  preview-dashboard:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Deploy / update live dashboard preview
+        run: echo "Run lightweight preview build here"
+
+  check-time-window:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    outputs:
+      should_run: ${{ steps.guard.outputs.should_run }}
+    steps:
+      - id: guard
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+          elif [ "$(TZ='America/New_York' date +%H)" = "01" ]; then
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  # Optional: Uncomment to test all active/open PR head branches at 1:00 AM ET
+  # instead of only running against the default branch. Requires `pull-requests: read`.
+  #
+  # discover-open-prs:
+  #   needs: check-time-window
+  #   if: needs.check-time-window.outputs.should_run == 'true'
+  #   runs-on: ubuntu-latest
+  #   permissions:
+  #     contents: read
+  #     pull-requests: read
+  #   outputs:
+  #     prs: ${{ steps.list.outputs.prs }}
+  #   steps:
+  #     - id: list
+  #       env:
+  #         GH_TOKEN: ${{ github.token }}
+  #       run: |
+  #         PRS=$(gh pr list --repo "${{ github.repository }}" --state open --json number,headRefName -q '[.[] | {number, ref: .headRefName}]')
+  #         echo "prs=$PRS" >> "$GITHUB_OUTPUT"
+
+  nightly-ci-and-debug:
+    needs: check-time-window
+    if: needs.check-time-window.outputs.should_run == 'true'
+    runs-on: ubuntu-latest
+    # To test every active PR discovered above, switch `needs: discover-open-prs`,
+    # check `fromJSON(needs.discover-open-prs.outputs.prs)` is non-empty, and add:
+    # strategy:
+    #   fail-fast: false
+    #   matrix:
+    #     pr: ${{ fromJSON(needs.discover-open-prs.outputs.prs) }}
+    # Then pass `ref: ${{ matrix.pr.ref }}` to `actions/checkout@v4`.
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run full CI suite
+        run: echo "Replace with repo test/lint/build commands"
